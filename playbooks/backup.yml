@@ -1,0 +1,12 @@
+# Back up each device's configuration to backups/. READ-ONLY on the device.
+# Always run this before changing anything.
+#
+# Run:  ansible-playbook playbooks/backup.yml --ask-vault-pass
+- name: APC NMC3 devices
+  hosts: apc_nmc3
+  gather_facts: false
+  tasks:
+    - name: Back up config.ini
+      ansible.builtin.include_role:
+        name: apc_nmc
+        tasks_from: backup

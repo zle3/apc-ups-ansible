@@ -1,0 +1,43 @@
+# Update firmware to the newest version available, through any waypoints
+# set in group_vars. Skips devices that are already current.
+# Drop the vendor downloads (zips as-is) in firmware_source_dir
+# (C:\firmware-drop\UPS); they are unpacked into firmware/apc/ first.
+#
+# Run:  ansible-playbook playbooks/firmware.yml --ask-vault-pass
+# Dry run (reads and shows the plan, uploads nothing):  add --check
+# Only the card or only the UPS:  add --tags nmc  or  --tags ups
+- name: APC NMC3 devices
+  hosts: apc_nmc3
+  gather_facts: false
+  serial: 1                    # one device at a time
+  max_fail_percentage: 0       # one failure stops the whole run
+  tasks:
+    - name: Unpack downloads from the firmware drop folder
+      ansible.builtin.include_role:
+        name: firmware_plan
+        tasks_from: unpack
+        apply:
+          tags: always
+      vars:
+        fw_unpack_source: "{{ firmware_source_dir }}"
+        fw_unpack_dest: "{{ nmc_firmware_dir }}"
+        fw_unpack_exts: [".nmc3", ".enc"]
+      tags: always
+
+    # Card first: some UPS updates need a recent card (FAQ000242942 step 4),
+    # and the card drives the UPS update.
+    - name: Network card firmware
+      ansible.builtin.include_role:
+        name: apc_nmc
+        tasks_from: firmware_nmc
+        apply:
+          tags: nmc
+      tags: nmc
+
+    - name: UPS firmware
+      ansible.builtin.include_role:
+        name: apc_nmc
+        tasks_from: firmware_ups
+        apply:
+          tags: ups
+      tags: ups

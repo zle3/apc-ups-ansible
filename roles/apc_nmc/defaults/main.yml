@@ -1,0 +1,77 @@
+# Fixed details of the APC Network Management Card 3 platform.
+# Role defaults have the LOWEST priority: anything in group_vars or the
+# inventory overrides them. Site choices belong in inventory/group_vars/.
+#
+# The card has no Python, so every task runs on this machine
+# (delegate_to: localhost) and drives the card's SSH CLI with
+# ansible.builtin.expect (needs pexpect in the venv).
+#
+# The CLI prompt is "apc>". It is written literally in each task's
+# `responses:` because Ansible does NOT template dictionary keys.
+
+nmc_port: "{{ mgmt_port }}"
+nmc_user: "{{ automation_user }}"
+nmc_password: "{{ automation_password }}"
+
+# ssh options shared by every task. Add "<user>@{{ ansible_host }}" after it.
+# NumberOfPasswordPrompts=1: one try only, so a wrong password cannot lock the account.
+# NMC3 supports modern ciphers, so no legacy "-c aes256-cbc" is needed.
+# (No comments inside the block below: they would become part of the command.)
+nmc_ssh_base: >-
+  ssh -p {{ nmc_port }}
+  -o StrictHostKeyChecking=yes
+  -o UserKnownHostsFile={{ known_hosts_file }}
+  -o PubkeyAuthentication=no
+  -o NumberOfPasswordPrompts=1
+
+# Normal login, ready to use as an expect command.
+nmc_ssh: "{{ nmc_ssh_base }} {{ nmc_user }}@{{ ansible_host }}"
+
+# scp options. -O = classic SCP protocol: OpenSSH 9+ scp talks SFTP by
+# default, which the NMC does not offer. The NMC ends a finished transfer
+# with exit code 1, so judge scp by its "100%" line.
+nmc_scp_base: >-
+  scp -O -P {{ nmc_port }}
+  -o StrictHostKeyChecking=yes
+  -o UserKnownHostsFile={{ known_hosts_file }}
+  -o PubkeyAuthentication=no
+  -o NumberOfPasswordPrompts=1
+
+# CLI replies start with a code. E000/E001/E002 = OK, E1xx = error.
+nmc_error_regex: 'E1[0-9][0-9]:'
+
+# The NMC ends every session (`bye`) with ssh exit code 255, even on success,
+# and a stalled session is also killed with 255. So the exit code tells us
+# nothing; a session counts as OK when ssh printed "Connection to <ip> closed.".
+nmc_closed_regex: 'Connection to \S+ closed\.'
+
+# "about" prints, under "Application Module":  Name: su / Version: v2.5.3.3
+nmc_app_regex: 'Application Module\s+-+\s+Name:\s*(\S+)\s+Version:\s*v(\S+)'
+
+# Accounts every card gets. Settings match the manual checklist.
+nmc_accounts:
+  - name: "{{ automation_user }}"
+    password: "{{ automation_password }}"
+    description: Ansible automation
+  - name: "{{ admin_user }}"
+    password: "{{ admin_password }}"
+    description: "{{ admin_description }}"
+
+# Site settings mapped to config.ini (no CLI command exists for these).
+# Each entry: INI section, key, wanted value (always a string: config.ini is text).
+# Names come from a card backup.
+nmc_dst_names:
+  us: Traditional US
+nmc_ini_settings:
+  - {section: SmartUPS, key: UPSName, value: "{{ ups_name }}"}
+  - {section: SmartUPS, key: LowBatteryDuration, value: "{{ ups_low_battery_minutes | string }}"}
+  # Only "restart" is mapped so far; look up the other value in a card
+  # backup before adding it.
+  - section: PowerChute
+    key: OnBatteryShutdownBehavior
+    value: >-
+      {{ 'Reboot On Line Return' if ups_restart_on_power_return
+         else undef(hint='ups_restart_on_power_return=false is not mapped for APC yet') }}
+  - {section: SystemDate/Time, key: DSTConfiguration, value: "{{ nmc_dst_names[site_dst] }}"}
+  # CEIP sends usage data to Schneider Electric. Must stay off.
+  - {section: CEIP, key: Tracking, value: disabled}

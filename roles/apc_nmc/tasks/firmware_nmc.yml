@@ -1,0 +1,74 @@
+# Update the Network Management Card firmware (AP9641 / NMC3).
+#
+# Follows Schneider FA156047 (NMC firmware upgrade via SCP):
+#   1. read the card's application name and version (about)
+#   2. plan: newest apc_hw21_<app>_*.nmc3 in firmware/apc/, plus any
+#      nmc_firmware_waypoints the card must pass through (roles/firmware_plan)
+#   3. for each version in the plan: scp the file, the card installs it and
+#      reboots, wait for SSH, check the version (firmware_nmc_step.yml)
+#
+# The UPS keeps powering its load: only the network card restarts.
+# Never pull the card or its UPS power while it reboots.
+#
+# Firmware file: the se.com zip holds apc_hw21_su_<ver>.exe, which is a
+# self-extracting zip; the file we need is Bins/apc_hw21_su_<ver>.nmc3 inside it.
+# Older files can stay: only the newest and listed waypoints are used.
+#
+# About 3.x: FA156047 calls the SNS Tool "the only supported method" for 3.0+.
+# The 3.6.1.2 download itself ships NMCFirmwareUpdateUtility.exe, which pushes
+# the same .nmc3 by FTP/SCP, and its release notes (990-6322X) list no step
+# requirement from 2.x.
+
+- name: Read card firmware
+  ansible.builtin.expect:
+    command: "{{ nmc_ssh }}"
+    responses:
+      "(?i)password:": "{{ nmc_password }}"
+      "apc>":
+        - about
+        - bye
+    timeout: 30
+  delegate_to: localhost
+  register: before
+  no_log: true
+  changed_when: false
+  check_mode: false
+  failed_when: before.stdout is not search(nmc_closed_regex) or before.stdout is search(nmc_error_regex)
+
+- name: Pick out application name and version
+  ansible.builtin.set_fact:
+    nmc_app: "{{ app_match[0] }}"
+    nmc_current: "{{ app_match[1] }}"
+  vars:
+    app_match: "{{ before.stdout | regex_findall(nmc_app_regex) | default([['?', '?']], true) | first }}"
+
+- name: Stop if the version could not be read
+  ansible.builtin.assert:
+    that: nmc_current is match('^\d+(\.\d+)+$')
+    fail_msg: Could not read the application version from "about". Output was:{{ '\n' }}{{ before.stdout }}
+
+# Schneider names files apc_hw21_<app>_<a>-<b>-<c>-<d>.nmc3
+- name: Look for firmware files for this card
+  ansible.builtin.find:
+    paths: "{{ nmc_firmware_dir }}"
+    patterns: '^apc_hw21_{{ nmc_app }}_\d+-\d+-\d+-\d+\.nmc3$'
+    use_regex: true
+  delegate_to: localhost
+  register: fw_files
+
+# apc_hw21_su_3-6-1-2.nmc3 -> 3.6.1.2
+- name: Plan the NMC upgrade
+  ansible.builtin.include_role:
+    name: firmware_plan
+  vars:
+    fw_regex: '^apc_hw21_[a-z0-9]+_(\d+)-(\d+)-(\d+)-(\d+)\.nmc3$'
+    fw_replace: '\1.\2.\3.\4'
+    fw_current: "{{ nmc_current }}"
+    fw_waypoints: "{{ nmc_firmware_waypoints }}"
+
+- name: Install each NMC version in the plan
+  ansible.builtin.include_tasks: firmware_nmc_step.yml
+  loop: "{{ fw_plan }}"
+  loop_control:
+    loop_var: fw_step
+  when: not ansible_check_mode

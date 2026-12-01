@@ -1,0 +1,23 @@
+# APC devices with a Network Management Card 3 (AP9641 and similar).
+# Settings you may change per site. Fixed platform details (CLI quirks,
+# regexes, file name patterns) are in roles/apc_nmc/defaults/main.yml.
+
+# Built-in Super User. Break-glass only; used by the accounts task because a
+# freshly set-up card has no other account yet.
+# A card with a different password: set nmc_superuser_password for just that
+# card in inventory/host_vars/<name>/vault.yml (ansible-vault create).
+nmc_superuser: apc
+nmc_superuser_password: "{{ vault_apc_password }}"
+
+# --- Firmware ---
+# Working folder for APC firmware; playbooks/firmware.yml unpacks the
+# downloads from firmware_source_dir (C:\firmware-drop\UPS) into it.
+nmc_firmware_dir: "{{ firmware_dir }}/apc"
+
+# Every device goes to the NEWEST version found in firmware/apc/.
+# Waypoints: versions a device must pass through first when Schneider
+# requires a step upgrade (see the release notes). List oldest first; each
+# needs its file in firmware/apc/ too. A waypoint is used only when it lies
+# between the device's current version and the newest one.
+nmc_firmware_waypoints: []          # e.g. ["2.5.4.4"]
+ups_firmware_waypoints: {}          # per UPS model ID (upsabout "IDnnnn"), e.g. {"1001": ["02.9"]}

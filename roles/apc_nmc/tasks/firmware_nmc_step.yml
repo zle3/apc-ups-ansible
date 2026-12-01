@@ -1,0 +1,74 @@
+# One NMC firmware install: upload fw_step's file, wait for the reboot,
+# check the card reports fw_step. Called in a loop by firmware_nmc.yml.
+
+- name: "{{ fw_step }}: pick the file"
+  ansible.builtin.set_fact:
+    fw_file: "{{ fw_by_version[fw_step] }}"
+    fw_name: "{{ fw_by_version[fw_step] | basename }}"
+
+# The card installs the file right after the upload, then reboots.
+# Its scp exits 1 even on success, so success = "100%" in the output.
+- name: "{{ fw_step }}: copy firmware to the card"
+  ansible.builtin.expect:
+    command: "{{ nmc_scp_base }} {{ fw_file }} {{ nmc_user }}@{{ ansible_host }}:{{ fw_name }}"
+    responses:
+      "(?i)password:": "{{ nmc_password }}"
+    timeout: 300
+  delegate_to: localhost
+  register: fw_upload
+  no_log: true
+  failed_when: false       # judged below, after the output is shown
+
+- name: "{{ fw_step }}: show the upload output"
+  ansible.builtin.debug:
+    var: fw_upload.stdout_lines
+
+- name: "{{ fw_step }}: stop if the upload did not finish"
+  ansible.builtin.assert:
+    that: fw_upload.stdout is search('100%')
+    fail_msg: Upload did not complete, see output above. The card was not changed.
+
+# FA156047: an upgrade can take 5-7 minutes. Wait for SSH to drop and come back.
+- name: "{{ fw_step }}: wait for the card to go down for its reboot"
+  ansible.builtin.wait_for:
+    host: "{{ ansible_host }}"
+    port: "{{ nmc_port }}"
+    state: stopped
+    timeout: 300
+  delegate_to: localhost
+  failed_when: false       # it may already be back; the version check decides
+
+- name: "{{ fw_step }}: wait for SSH to come back"
+  ansible.builtin.wait_for:
+    host: "{{ ansible_host }}"
+    port: "{{ nmc_port }}"
+    state: started
+    delay: 30
+    timeout: 900
+  delegate_to: localhost
+
+- name: "{{ fw_step }}: read the new version"
+  ansible.builtin.expect:
+    command: "{{ nmc_ssh }}"
+    responses:
+      "(?i)password:": "{{ nmc_password }}"
+      "apc>":
+        - about
+        - bye
+    timeout: 30
+  delegate_to: localhost
+  register: after
+  no_log: true
+  changed_when: false
+  failed_when: false
+  until: (after.stdout | default('') | regex_findall(nmc_app_regex) | default([['?', '?']], true) | first)[1] == fw_step
+  retries: 20
+  delay: 30
+
+- name: "{{ fw_step }}: check the card now runs it"
+  ansible.builtin.assert:
+    that: (after.stdout | regex_findall(nmc_app_regex) | default([['?', '?']], true) | first)[1] == fw_step
+    fail_msg: >-
+      Card does not report {{ fw_step }}. Check the web UI (About > Network)
+      and the event log. Output:{{ '\n' }}{{ after.stdout | default(after.msg) }}
+    success_msg: "NMC firmware now {{ fw_step }}"

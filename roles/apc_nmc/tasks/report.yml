@@ -1,0 +1,42 @@
+# Read the identifying details of card and UPS into the fact device_report,
+# for the CSV made by playbooks/report.yml (e.g. for an asset inventory). READ-ONLY.
+
+- name: Read about / upsabout
+  ansible.builtin.expect:
+    command: "{{ nmc_ssh }}"
+    responses:
+      "(?i)password:": "{{ nmc_password }}"
+      "apc>":
+        - about
+        - upsabout
+        - bye
+    timeout: 30
+  delegate_to: localhost
+  register: report_cli
+  no_log: true
+  changed_when: false
+  check_mode: false
+  failed_when: report_cli.stdout is not search(nmc_closed_regex) or report_cli.stdout is search(nmc_error_regex)
+
+# Both outputs have a "Serial Number:" line, so split the session into the
+# replies: each command's reply starts with "E000: Success". Reply 1 = about
+# (card), reply 2 = upsabout (UPS). Works whether or not the card echoes
+# the commands back.
+- name: Pick out the details
+  ansible.builtin.set_fact:
+    device_report:
+      name: "{{ inventory_hostname }}"
+      ups_name: "{{ ups_name | default('') }}"
+      ip: "{{ ansible_host }}"
+      ups_model: "{{ ups_part | regex_findall('(?m)^Model:\\s*(.+?)\\s*$') | default([''], true) | first }}"
+      ups_sku: "{{ ups_part | regex_findall('(?m)^SKU:\\s*(\\S+)') | default([''], true) | first }}"
+      ups_serial: "{{ ups_part | regex_findall('(?m)^Serial Number:\\s*(\\S+)') | default([''], true) | first }}"
+      ups_firmware: "{{ ups_part | regex_findall('(?m)^Firmware Revision:\\s*(.+?)\\s*$') | default([''], true) | first }}"
+      nmc_model: "{{ nmc_part | regex_findall('(?m)^Model Number:\\s*(\\S+)') | default([''], true) | first }}"
+      nmc_serial: "{{ nmc_part | regex_findall('(?m)^Serial Number:\\s*(\\S+)') | default([''], true) | first }}"
+      nmc_mac: "{{ nmc_part | regex_findall('(?m)^MAC Address:\\s*(.+?)\\s*$') | default([''], true) | first | replace(' ', ':') }}"
+      nmc_firmware: "{{ nmc_part | regex_findall(nmc_app_regex) | default([['', '']], true) | first | last }}"
+  vars:
+    replies: "{{ report_cli.stdout.split('E000: Success') }}"
+    nmc_part: "{{ replies[1] | default('') }}"
+    ups_part: "{{ replies[2] | default('') }}"

@@ -1,0 +1,19 @@
+# Apply the wanted settings: site (DNS, NTP, time zone, DST) and device type
+# (UPS name, low battery, shutdown behaviour, CEIP off).
+# Changes only what differs; a second run reports "ok".
+#
+# Run:  ansible-playbook playbooks/configure.yml --ask-vault-pass
+# Dry run (reads and compares, changes nothing):  add --check
+- name: APC NMC3 devices
+  hosts: apc_nmc3
+  gather_facts: false
+  tasks:
+    - name: DNS, NTP, time zone (CLI)
+      ansible.builtin.include_role:
+        name: apc_nmc
+        tasks_from: network_time
+
+    - name: Settings without a CLI command (config.ini)
+      ansible.builtin.include_role:
+        name: apc_nmc
+        tasks_from: ini_settings

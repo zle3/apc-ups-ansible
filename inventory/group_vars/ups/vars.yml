@@ -1,0 +1,9 @@
+# What every UPS should do, whatever brand or card.
+# The platform role (e.g. roles/apc_nmc) turns these into device settings.
+# ups_name is set per UPS in inventory/hosts.yml.
+
+# Minutes of runtime left when the UPS signals "low battery".
+ups_low_battery_minutes: 7
+
+# After an on-battery shutdown: turn back on when mains power returns.
+ups_restart_on_power_return: true

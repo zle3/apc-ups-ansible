@@ -1,0 +1,101 @@
+# One UPS firmware install: copy fw_step's file to the card, start the update,
+# wait for it, check the UPS reports fw_step. Called in a loop by firmware_ups.yml.
+
+- name: "{{ fw_step }}: pick the file"
+  ansible.builtin.set_fact:
+    fw_file: "{{ fw_by_version[fw_step] }}"
+    fw_name: "{{ fw_by_version[fw_step] | basename }}"
+
+# Like the config.ini upload: the card's scp exits 1 even on success,
+# so success = "100%" in the output.
+- name: "{{ fw_step }}: copy firmware to /tmp on the card"
+  ansible.builtin.expect:
+    command: "{{ nmc_scp_base }} {{ fw_file }} {{ nmc_user }}@{{ ansible_host }}:/tmp/{{ fw_name }}"
+    responses:
+      "(?i)password:": "{{ nmc_password }}"
+    timeout: 300
+  delegate_to: localhost
+  register: fw_upload
+  no_log: true
+  failed_when: fw_upload.stdout is not search('100%')
+
+# If the card asks a question here (e.g. output must be turned off),
+# we do NOT answer it: the session times out and the run stops, so a
+# person decides. The output below shows what the card said.
+- name: "{{ fw_step }}: start the firmware update"
+  ansible.builtin.expect:
+    command: "{{ nmc_ssh }}"
+    responses:
+      "(?i)password:": "{{ nmc_password }}"
+      "apc>":
+        - upsfwupdate -install -file "/tmp/{{ fw_name }}"
+        - bye
+    timeout: 60
+  delegate_to: localhost
+  register: fw_start
+  no_log: true
+  failed_when: false       # judged below, after the output is shown
+
+- name: "{{ fw_step }}: show the card's answer"
+  ansible.builtin.debug:
+    var: fw_start.stdout_lines
+
+- name: "{{ fw_step }}: stop if the update did not start"
+  ansible.builtin.assert:
+    that:
+      - fw_start.stdout is search(nmc_closed_regex)
+      - fw_start.stdout is not search(nmc_error_regex)
+      - fw_start.stdout is search('E000')
+    fail_msg: The card did not accept the update, see its answer above
+
+# Polls every 20 s, gives up after 30 min.
+- name: "{{ fw_step }}: wait until the update is finished"
+  ansible.builtin.expect:
+    command: "{{ nmc_ssh }}"
+    responses:
+      "(?i)password:": "{{ nmc_password }}"
+      "apc>":
+        - upsfwupdate -status
+        - bye
+    timeout: 30
+  delegate_to: localhost
+  register: fw_status
+  no_log: true
+  changed_when: false
+  failed_when: fw_status.stdout is not search(nmc_closed_regex) or fw_status.stdout is search(nmc_error_regex)
+  until: fw_status.stdout is search('No firmware update is in progress')
+  retries: 90
+  delay: 20
+
+# The UPS can take a moment to report the new version after flashing.
+- name: "{{ fw_step }}: read the result and the new version"
+  ansible.builtin.expect:
+    command: "{{ nmc_ssh }}"
+    responses:
+      "(?i)password:": "{{ nmc_password }}"
+      "apc>":
+        - upsfwupdate -lastresult
+        - upsabout
+        - bye
+    timeout: 30
+  delegate_to: localhost
+  register: fw_after
+  no_log: true
+  changed_when: false
+  until: fw_after.stdout is search('UPS ' ~ fw_step ~ ' \(ID' ~ ups_fw_id ~ '\)')
+  retries: 10
+  delay: 30
+  failed_when: false       # judged below, after the output is shown
+
+- name: "{{ fw_step }}: show the result"
+  ansible.builtin.debug:
+    var: fw_after.stdout_lines
+
+- name: "{{ fw_step }}: check the UPS now runs it"
+  ansible.builtin.assert:
+    that: fw_after.stdout is search('UPS ' ~ fw_step ~ ' \(ID' ~ ups_fw_id ~ '\)')
+    fail_msg: >-
+      UPS does not report firmware {{ fw_step }}. See the result above.
+      The FAQ says: retry with output off and no alarms, else use the
+      Firmware Upgrade Wizard (FA279197).
+    success_msg: "UPS firmware now {{ fw_step }}"

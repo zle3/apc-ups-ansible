@@ -1,0 +1,105 @@
+# Update the UPS firmware (the UPS itself, not the network card).
+#
+# Follows Schneider FAQ000242942 ("update Smart-UPS firmware using the CLI
+# of the NMC"), over SSH/SCP only:
+#   1. read the UPS model ID and firmware version (upsabout) and alarms
+#   2. plan: newest <series><ID>UPS_*.enc in firmware/apc/, plus any
+#      ups_firmware_waypoints for this model ID (roles/firmware_plan)
+#   3. for each version in the plan: copy the file to /tmp on the card,
+#      start upsfwupdate, wait, check the version (firmware_ups_step.yml)
+#
+# Output stays ON: SMT models support updating with output on. If a model
+# needs output off, the card refuses; follow the FAQ by hand for that one.
+#
+# Firmware file: download from se.com and keep the name exactly as shipped,
+# e.g. SMT1060UPS_02-0.enc. Older files can stay.
+
+- name: Read UPS model, firmware and alarms
+  ansible.builtin.expect:
+    command: "{{ nmc_ssh }}"
+    responses:
+      "(?i)password:": "{{ nmc_password }}"
+      "apc>":
+        - upsabout
+        - alarmcount
+        - bye
+    timeout: 30
+  delegate_to: localhost
+  register: before
+  no_log: true
+  changed_when: false
+  check_mode: false
+  failed_when: false         # judged below, after the output is shown
+  # Right after an NMC firmware update the card needs a few minutes before
+  # it talks to the UPS again, so retry until upsabout answers.
+  until: >-
+    before.stdout is search(nmc_closed_regex)
+    and before.stdout is not search(nmc_error_regex)
+    and before.stdout is search('Firmware Revision:')
+  retries: 10
+  delay: 30
+
+- name: Show the card's answer
+  ansible.builtin.debug:
+    var: before.stdout_lines
+
+- name: Stop if the UPS could not be read
+  ansible.builtin.assert:
+    that:
+      - before.stdout is search(nmc_closed_regex)
+      - before.stdout is not search(nmc_error_regex)
+    fail_msg: Reading the UPS failed, see the card's answer above
+
+# upsabout prints e.g. "Firmware Revision: UPS 02.0 (ID1060)".
+# regex_findall gives [] when nothing matches; default() turns that into
+# a placeholder so the assert below can report it clearly.
+- name: Pick out model ID, version and alarm count
+  ansible.builtin.set_fact:
+    ups_fw_id: "{{ fw_match[1] }}"
+    ups_fw_current: "{{ fw_match[0] }}"
+    ups_alarms: "{{ before.stdout | regex_findall('AlarmCount:\\s*(\\d+)') | default(['?'], true) | first }}"
+  vars:
+    fw_match: >-
+      {{ before.stdout
+         | regex_findall('Firmware Revision:\s*UPS\s+(\S+)\s+\(ID(\d+)\)')
+         | default([['?', '?']], true) | first }}
+
+- name: Show what the UPS reports
+  ansible.builtin.debug:
+    msg: "UPS ID {{ ups_fw_id }}, firmware {{ ups_fw_current }}, active alarms {{ ups_alarms }}"
+
+- name: Stop if the UPS info could not be read or alarms are active
+  ansible.builtin.assert:
+    that:
+      - ups_fw_id is match('^\d+$')
+      - ups_alarms == '0'
+    fail_msg: >-
+      Could not read the UPS ID, or the UPS has active alarms.
+      The FAQ requires no alarms before a firmware update. Check upsabout / alarmcount.
+
+# Schneider names files <series><ID>UPS_<major>-<minor>.enc.
+# Match the ID exactly: plain "*11UPS*" would also match ID 1011.
+- name: Look for firmware files for this UPS model
+  ansible.builtin.find:
+    paths: "{{ nmc_firmware_dir }}"
+    patterns: '^[A-Z]+{{ ups_fw_id }}UPS_\d+-\d+\.enc$'
+    use_regex: true
+  delegate_to: localhost
+  register: fw_files
+
+# SMT1060UPS_02-0.enc -> 02.0 (same form as upsabout)
+- name: Plan the UPS upgrade
+  ansible.builtin.include_role:
+    name: firmware_plan
+  vars:
+    fw_regex: '^.*UPS_(\d+)-(\d+)\.enc$'
+    fw_replace: '\1.\2'
+    fw_current: "{{ ups_fw_current }}"
+    fw_waypoints: "{{ ups_firmware_waypoints[ups_fw_id] | default([]) }}"
+
+- name: Install each UPS version in the plan
+  ansible.builtin.include_tasks: firmware_ups_step.yml
+  loop: "{{ fw_plan }}"
+  loop_control:
+    loop_var: fw_step
+  when: not ansible_check_mode

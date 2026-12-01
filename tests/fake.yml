@@ -1,0 +1,10 @@
+# Extra vars that point the playbooks at the fake card instead of a real one.
+vault_ansible_password: y
+vault_apc_password: x
+vault_itadmin_password: z
+nmc_ssh_base: "python3 {{ playbook_dir }}/../tests/fake/fake_fw.py"
+nmc_scp_base: "python3 {{ playbook_dir }}/../tests/fake/fake_scp.py"
+mgmt_port: 18022
+firmware_source_dir: "{{ playbook_dir }}/../tests/drop"
+firmware_dir: "{{ playbook_dir }}/../tests/work"
+backup_dir: "{{ playbook_dir }}/../tests/work/backups"

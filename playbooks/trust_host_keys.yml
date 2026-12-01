@@ -1,0 +1,171 @@
+# Trust the SSH host keys of new devices, all at once.
+#
+# Scan every device's key and decide per device:
+#   - ssh_fingerprint set in the inventory (recorded at the serial console
+#     with `ssh key -f` when the card was set up): compared automatically,
+#     trusted if it matches, stopped if not. No question asked.
+#   - no ssh_fingerprint: listed with its fingerprint, and you are asked once
+#     for all of them (compare with the web UI, or accept on a trusted network).
+# Devices already trusted are checked too: if a key has CHANGED, that device
+# is stopped with a warning and nothing is replaced.
+#
+# Run:  ansible-playbook playbooks/trust_host_keys.yml --ask-vault-pass
+# Just look (changes nothing):  add --check
+# Already reviewed the list, no prompt:  add -e trust_new_keys=yes
+#
+# Note: APC cards (cryptlib SSH) offer one ECDSA key and answer nothing when
+# ssh-keyscan asks for several key types at once, so each type is asked for
+# separately.
+- name: Trust device SSH host keys
+  hosts: all
+  gather_facts: false
+
+  vars:
+    # known_hosts entry name: plain IP for port 22, "[ip]:port" otherwise.
+    kh_name: "{{ ansible_host if mgmt_port | int == 22 else '[' ~ ansible_host ~ ']:' ~ mgmt_port }}"
+
+  tasks:
+    - name: Scan the device's SSH host key
+      ansible.builtin.shell: |
+        for t in ecdsa ed25519 rsa; do
+          ssh-keyscan -T 5 -p {{ mgmt_port | quote }} -t "$t" {{ ansible_host | quote }} 2>/dev/null
+        done
+        exit 0                   # a key type the device does not offer is not an error
+      delegate_to: localhost
+      changed_when: false
+      check_mode: false
+      register: scan
+
+    - name: Keep the key lines (drop ssh-keyscan's comments)
+      ansible.builtin.set_fact:
+        scanned_keys: "{{ scan.stdout_lines | reject('match', '^#') | reject('equalto', '') | list }}"
+
+    - name: Stop if the device offered no key
+      ansible.builtin.assert:
+        that: scanned_keys | length > 0
+        fail_msg: No SSH host key from {{ ansible_host }}:{{ mgmt_port }}. Is SSH enabled and the device reachable?
+
+    - name: Work out the fingerprints (MD5 and SHA256)
+      ansible.builtin.command:
+        argv: [ssh-keygen, -l, -E, "{{ item }}", -f, "-"]
+        stdin: "{{ scanned_keys | join('\n') }}"
+      delegate_to: localhost
+      changed_when: false
+      check_mode: false
+      loop: [md5, sha256]
+      register: fp_runs
+
+    # fingerprints.stdout = MD5 line(s) for the list below.
+    # fp_values = every fingerprint, normalised (lower case, no "MD5:"/"SHA256:"
+    # prefix, no colons or spaces) so it matches however the card prints it.
+    - name: Collect the fingerprints
+      ansible.builtin.set_fact:
+        fingerprints: "{{ fp_runs.results[0] }}"
+        fp_values: >-
+          {{ fp_runs.results | map(attribute='stdout_lines') | flatten
+             | map('split') | map(attribute=1)
+             | map('regex_replace', '^(MD5|SHA256):', '')
+             | map('regex_replace', '[: ]', '') | map('lower') | list }}
+
+    - name: Compare with the fingerprint recorded in the inventory
+      ansible.builtin.set_fact:
+        fp_recorded: >-
+          {{ 'none' if ssh_fingerprint is not defined
+             else ('match' if (ssh_fingerprint | regex_replace('^(MD5|SHA256):', '', ignorecase=true)
+                               | regex_replace('[: ]', '') | lower) in fp_values
+                   else 'MISMATCH') }}
+
+    - name: Stop if the key does not match the recorded fingerprint
+      ansible.builtin.assert:
+        that: fp_recorded != 'MISMATCH'
+        fail_msg: >-
+          {{ inventory_hostname }} ({{ ansible_host }}) offers a key whose fingerprint
+          ({{ fingerprints.stdout }}) does not match ssh_fingerprint in the inventory
+          ({{ ssh_fingerprint | default('') }}). Not trusted. Check the card
+          (serial console: ssh key -f) before going on.
+
+    - name: Look up the key already trusted for this device
+      ansible.builtin.command:
+        argv: [ssh-keygen, -F, "{{ kh_name }}", -f, "{{ known_hosts_file | expanduser }}"]
+      delegate_to: localhost
+      changed_when: false
+      check_mode: false
+      failed_when: trusted.rc not in [0, 1]     # 1 = not found
+      register: trusted
+
+    # new = never seen; trusted = scanned key matches; CHANGED = different key.
+    - name: Compare scanned and trusted keys
+      ansible.builtin.set_fact:
+        key_state: >-
+          {{ 'new' if trusted.rc != 0
+             else ('trusted' if (scanned_keys | map('split') | map(attribute=2)
+                                 | select('in', trusted.stdout) | list | length > 0)
+                   else 'CHANGED') }}
+
+    - name: Show all devices and fingerprints
+      ansible.builtin.debug:
+        msg: >-
+          {{ ansible_play_hosts | map('extract', hostvars)
+             | map(attribute='inventory_hostname') | zip(
+               ansible_play_hosts | map('extract', hostvars) | map(attribute='key_state'),
+               ansible_play_hosts | map('extract', hostvars) | map(attribute='fp_recorded')
+                 | map('regex_replace', '^', 'recorded:'),
+               ansible_play_hosts | map('extract', hostvars) | map(attribute='fingerprints')
+                 | map(attribute='stdout'))
+             | map('join', '  ') | list }}
+      run_once: true
+
+    - name: Stop if a device's key has changed
+      ansible.builtin.assert:
+        that: key_state != 'CHANGED'
+        fail_msg: >-
+          SSH host key for {{ inventory_hostname }} ({{ ansible_host }}) has CHANGED.
+          Only expected if the card was replaced or reset. Check the fingerprint in its
+          web UI, then remove the old key with: ssh-keygen -R {{ kh_name }}
+          and run this playbook again.
+
+    - name: Ask before trusting new keys
+      ansible.builtin.pause:
+        prompt: >-
+          Devices marked "new  recorded:none" above have no fingerprint in the
+          inventory. Compare with each web UI (Configuration > Network > Console
+          > SSH Host Key) or accept them on a trusted network.
+          Type yes to trust them
+      run_once: true
+      register: approval
+      when:
+        - not ansible_check_mode
+        - trust_new_keys | default('') != 'yes'
+        # only devices that are new AND have no recorded fingerprint need a person
+        - >-
+          ansible_play_hosts | map('extract', hostvars)
+          | selectattr('key_state', 'equalto', 'new')
+          | selectattr('fp_recorded', 'equalto', 'none') | list | length > 0
+
+    - name: Stop new devices if the keys were not approved
+      ansible.builtin.fail:
+        msg: New key for {{ inventory_hostname }} not trusted (answer was not "yes").
+      when:
+        - not ansible_check_mode
+        - key_state == 'new'
+        - fp_recorded != 'match'
+        - trust_new_keys | default('') != 'yes'
+        - (approval.user_input | default('') | trim | lower) != 'yes'
+
+    - name: Add new keys to known_hosts
+      ansible.builtin.known_hosts:
+        path: "{{ known_hosts_file }}"
+        name: "{{ kh_name }}"
+        key: "{{ item }}"
+        hash_host: true
+        state: present
+      delegate_to: localhost
+      throttle: 1                # one writer at a time on the same file
+      loop: "{{ scanned_keys }}"
+      loop_control:
+        label: "{{ item.split()[1] }}"
+      when:
+        - key_state == 'new'
+        - >-
+          fp_recorded == 'match' or trust_new_keys | default('') == 'yes'
+          or (approval.user_input | default('') | trim | lower) == 'yes'

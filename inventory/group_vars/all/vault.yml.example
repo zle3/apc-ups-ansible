@@ -1,0 +1,6 @@
+# Copy the three lines below into an encrypted vault:
+#   ansible-vault create inventory/group_vars/all/vault.yml
+# Single quotes keep special characters safe. Never commit the plain file.
+vault_apc_password: 'CHANGE-ME'        # Super User "apc" on every card
+vault_ansible_password: 'CHANGE-ME'    # "ansible" account used by the playbooks
+vault_itadmin_password: 'CHANGE-ME'    # admin account people sign in with

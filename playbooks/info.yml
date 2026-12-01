@@ -1,0 +1,12 @@
+# Read device info (model, serial, firmware, alarms). READ-ONLY.
+#
+# Run:  ansible-playbook playbooks/info.yml --ask-vault-pass
+# One play per platform: each calls its role's "info" task file.
+- name: APC NMC3 devices
+  hosts: apc_nmc3
+  gather_facts: false
+  tasks:
+    - name: Read info
+      ansible.builtin.include_role:
+        name: apc_nmc
+        tasks_from: info

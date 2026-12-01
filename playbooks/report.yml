@@ -1,0 +1,49 @@
+# Write a CSV of every device: names, IP, models, serial numbers, MAC address,
+# firmware versions. For an asset inventory and for checking firmware across the fleet.
+# READ-ONLY on the devices. Output: reports/devices_<date>.csv (git-ignored).
+#
+# Run:  ansible-playbook playbooks/report.yml --ask-vault-pass
+- name: APC NMC3 devices
+  hosts: apc_nmc3
+  gather_facts: false
+  tasks:
+    - name: Read device details
+      ansible.builtin.include_role:
+        name: apc_nmc
+        tasks_from: report
+
+# One file for all devices, whatever their platform. Each platform's role sets
+# the same fact, device_report, so new platforms only add a play above.
+- name: Write the report
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Make sure the reports folder exists
+      ansible.builtin.file:
+        path: "{{ reports_dir }}"
+        state: directory
+        mode: "0700"
+      delegate_to: localhost
+      run_once: true
+      check_mode: false
+
+    - name: Write the CSV
+      ansible.builtin.copy:
+        dest: "{{ reports_dir }}/devices_{{ lookup('ansible.builtin.pipe', 'date +%Y%m%d') }}.csv"
+        mode: "0600"
+        content: |
+          {% set cols = ['name', 'ups_name', 'ip', 'ups_model', 'ups_sku', 'ups_serial', 'ups_firmware', 'nmc_model', 'nmc_serial', 'nmc_mac', 'nmc_firmware'] %}
+          {{ cols | join(',') }}
+          {% for h in groups['all'] if hostvars[h].device_report is defined %}
+          {% set r = hostvars[h].device_report %}
+          {{ cols | map('extract', r) | map('replace', '"', '') | map('regex_replace', '^(.*)$', '"\1"') | join(',') }}
+          {% endfor %}
+      delegate_to: localhost
+      run_once: true
+      check_mode: false
+      register: report_file
+
+    - name: Show where the report went
+      ansible.builtin.debug:
+        msg: "Saved {{ report_file.dest }}"
+      run_once: true

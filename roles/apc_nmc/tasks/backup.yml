@@ -1,0 +1,70 @@
+# Back up the card's config.ini to backup_dir. READ-ONLY on the card.
+#
+# The NMC3 exposes its full settings as a text file, config.ini, at the
+# root of its file system. We copy it to this machine with scp.
+
+# set_fact, not vars: vars are re-evaluated every time they are used, so the
+# timestamp would change between tasks. set_fact fixes the file name once,
+# e.g. backups/ups-01_20261130T142501.ini.
+- name: Pick the backup file name
+  ansible.builtin.set_fact:
+    backup_file: >-
+      {{ backup_dir }}/{{ inventory_hostname }}_{{
+         lookup('ansible.builtin.pipe', 'date +%Y%m%dT%H%M%S') }}.ini
+
+- name: Make sure the backup folder exists
+  ansible.builtin.file:
+    path: "{{ backup_dir }}"
+    state: directory
+    mode: "0700"             # backups can hold SNMP communities etc.
+  delegate_to: localhost
+  run_once: true             # one folder for all hosts; create it once
+
+- name: Copy config.ini from the card with scp
+  ansible.builtin.expect:
+    command: >-
+      {{ nmc_scp_base }}
+      {{ nmc_user }}@{{ ansible_host }}:config.ini
+      {{ backup_file }}
+    responses:
+      "(?i)password:": "{{ nmc_password }}"
+    timeout: 60
+    creates: "{{ backup_file }}"   # skip if this exact file already exists
+  delegate_to: localhost
+  register: scp_result
+  no_log: true               # hides the task arguments (password)
+  failed_when: false         # judged below, after the output is shown
+
+# Safe to print: the password prompt does not echo what is typed.
+- name: Show scp output
+  ansible.builtin.debug:
+    msg:
+      rc: "{{ scp_result.rc | default('skipped') }}"
+      stdout: "{{ scp_result.stdout_lines | default([]) }}"
+
+# The NMC ends a finished scp transfer with exit code 1, so the exit code
+# is useless. Judge by the result instead: scp reported 100% and the
+# file exists and is not empty.
+- name: Check the backup file
+  ansible.builtin.stat:
+    path: "{{ backup_file }}"
+  delegate_to: localhost
+  register: backup_stat
+
+- name: Stop if the copy failed
+  ansible.builtin.assert:
+    that:
+      - scp_result.stdout is search('100%') or scp_result.stdout is search('skipped')
+      - backup_stat.stat.exists
+      - backup_stat.stat.size > 0
+    fail_msg: scp failed, see scp output above
+
+- name: Restrict backup file permissions
+  ansible.builtin.file:
+    path: "{{ backup_file }}"
+    mode: "0600"
+  delegate_to: localhost
+
+- name: Show where the backup went
+  ansible.builtin.debug:
+    msg: "Saved {{ backup_file }}"

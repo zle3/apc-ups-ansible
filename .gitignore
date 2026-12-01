@@ -1,0 +1,13 @@
+*.retry
+.vault_pass*
+.venv/
+backups/
+firmware/*
+!firmware/.gitkeep
+inventory/group_vars/all/vault.yml
+tests/fake/fw_state.json
+tests/fake/reboot
+tests/work/
+tests/drop/*
+!tests/drop/.gitkeep
+reports/

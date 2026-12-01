@@ -1,0 +1,45 @@
+# Site-wide settings: apply to EVERY device, whatever its type or platform.
+# Ansible loads group_vars/all/ for all hosts.
+
+# --- Network services (from the manual setup checklist) ---
+site_dns_primary: 192.0.2.53     # DC1
+site_dns_secondary: 192.0.2.54   # DC2
+site_domain: example.com
+
+# Public NTP pool (ntp.org), by name. Needs DNS and outbound UDP 123.
+site_ntp_primary: 0.pool.ntp.org
+site_ntp_secondary: 1.pool.ntp.org
+
+# Pacific: UTC-8, following US daylight saving time.
+site_timezone: "-08:00"
+site_dst: us                        # us = follow US DST rules
+
+# --- Standard accounts on every device ---
+# Passwords are NOT here: they live in vault.yml (ansible-vault encrypted);
+# these lines only point to them.
+
+# Account Ansible logs in with for normal work.
+automation_user: ansible
+automation_password: "{{ vault_ansible_password }}"
+
+# Shared admin account people sign in with.
+admin_user: itadmin
+admin_password: "{{ vault_itadmin_password }}"
+admin_description: Admin Account Backup
+admin_session_timeout: 15           # minutes
+
+# --- Paths on this machine ---
+# Management port probed by playbooks/ping.yml. Override per group or host.
+mgmt_port: 22
+# Trusted SSH host keys. playbooks/trust_host_keys.yml adds new devices here.
+known_hosts_file: ~/.ssh/known_hosts
+# CSV reports (playbooks/report.yml), e.g. serial numbers and MACs for an asset inventory.
+reports_dir: "{{ playbook_dir }}/../reports"
+# Config backups (git-ignored, can contain secrets).
+backup_dir: "{{ playbook_dir }}/../backups"
+# Where you drop firmware downloads (zips from the vendor, as-is), for example
+# C:\firmware-drop\UPS on Windows. Only read, never written to.
+firmware_source_dir: /mnt/c/firmware-drop/UPS
+# Working copy the firmware playbook unpacks them into, one subfolder per
+# vendor (git-ignored).
+firmware_dir: "{{ playbook_dir }}/../firmware"

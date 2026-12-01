@@ -1,0 +1,96 @@
+# Set DNS, NTP and time zone from the site settings (group_vars/all/site.yml).
+#
+# Pattern used here (and in later config steps):
+#   1. read the current settings
+#   2. compare them with what we want
+#   3. send set-commands only if something differs
+# That way a second run reports "ok" instead of "changed".
+#
+# DST has no CLI command (checked the AP9641 CLI User Guide); it is set
+# through config.ini in ini_settings.yml.
+
+# Facts persist for the whole play, so current_settings starts empty here.
+- name: Wanted values, keyed by the card's output labels
+  ansible.builtin.set_fact:
+    current_settings: {}
+    desired_settings:
+      Primary DNS Server: "{{ site_dns_primary }}"
+      Secondary DNS Server: "{{ site_dns_secondary }}"
+      Domain Name: "{{ site_domain }}"
+      NTP status: Enabled
+      Primary NTP Server: "{{ site_ntp_primary }}"
+      Secondary NTP Server: "{{ site_ntp_secondary }}"
+      Time Zone: "{{ site_timezone }}"
+
+- name: Read current DNS / NTP / date settings
+  ansible.builtin.expect:
+    command: "{{ nmc_ssh }}"
+    responses:
+      "(?i)password:": "{{ nmc_password }}"
+      "apc>":
+        - dns
+        - ntp
+        - date
+        - bye
+    timeout: 30
+  delegate_to: localhost
+  register: current
+  no_log: true
+  changed_when: false
+  check_mode: false          # safe to run even in --check: it only reads
+  failed_when: current.stdout is not search(nmc_closed_regex) or current.stdout is search(nmc_error_regex)
+
+- name: Show current settings
+  ansible.builtin.debug:
+    var: current.stdout_lines
+
+# The card prints lines like "Primary DNS Server:<tabs>192.0.2.53".
+# For each label, take the value after it (regex_findall returns [] when
+# a label is missing, which default() turns into ''). (?m)^ anchors to the start of
+# a line, so "Active Primary DNS Server:" does not match "Primary DNS Server:".
+# Single backslashes here: inside a >- block YAML does not process escapes.
+- name: Read each current value
+  ansible.builtin.set_fact:
+    current_settings: >-
+      {{ current_settings | combine({
+           item: current.stdout
+                 | regex_findall('(?m)^' ~ item ~ ':\s*(\S+)')
+                 | default([''], true) | first
+         }) }}
+  loop: "{{ desired_settings.keys() | list }}"
+
+# Pairs (label: value) that are wanted but not on the card right now.
+- name: Work out which settings differ
+  ansible.builtin.set_fact:
+    differing_settings: >-
+      {{ desired_settings | dict2items
+         | difference(current_settings | dict2items)
+         | items2dict }}
+
+- name: Show differences (wanted value per label)
+  ansible.builtin.debug:
+    var: differing_settings
+
+- name: Apply settings
+  ansible.builtin.expect:
+    command: "{{ nmc_ssh }}"
+    responses:
+      "(?i)password:": "{{ nmc_password }}"
+      "apc>":
+        # -OM (manual override) is left untouched: the configured card
+        # has it enabled, and it is not part of the setup checklist.
+        - dns -p {{ site_dns_primary }} -s {{ site_dns_secondary }} -d {{ site_domain }}
+        - ntp -p {{ site_ntp_primary }} -s {{ site_ntp_secondary }} -e enable
+        - date -z {{ site_timezone }}
+        - bye
+    timeout: 30
+  delegate_to: localhost
+  when: differing_settings | length > 0
+  register: applied
+  no_log: true
+  failed_when: applied.stdout is not search(nmc_closed_regex) or applied.stdout is search(nmc_error_regex)
+
+- name: Show what was applied
+  ansible.builtin.debug:
+    var: applied.stdout_lines
+  when: applied is changed

@@ -1,0 +1,70 @@
+# Create the standard accounts (nmc_accounts) on the card.
+#
+# Logs in as the Super User, lists the existing accounts, and creates any of
+# ours that are missing. Existing accounts are left alone, so running this
+# twice is safe ("idempotent").
+
+- name: List existing accounts
+  ansible.builtin.expect:
+    command: "{{ nmc_ssh_base }} {{ nmc_superuser }}@{{ ansible_host }}"
+    responses:
+      "(?i)password:": "{{ nmc_superuser_password }}"
+      "apc>":
+        - user -l
+        - bye
+    timeout: 30
+  delegate_to: localhost
+  register: user_list
+  no_log: true               # hides the task arguments (password)
+  changed_when: false
+  check_mode: false
+  failed_when: false         # judged below, after the output is shown
+
+# Safe to print: the ssh password prompt does not echo what is typed.
+# no_log only hides the display; the registered variable keeps the data.
+- name: Show session output
+  ansible.builtin.debug:
+    msg:
+      rc: "{{ user_list.rc }}"
+      msg: "{{ user_list.msg | default('') }}"
+      stdout: "{{ user_list.stdout_lines | default([]) }}"
+
+- name: Stop if the session failed
+  ansible.builtin.assert:
+    that:
+      - user_list.stdout is search(nmc_closed_regex)
+      - user_list.stdout is not search(nmc_error_regex)
+    fail_msg: >-
+      {{ ('The ' ~ nmc_superuser ~ ' password in the vault does not work on this card. '
+          ~ 'If this card has its own password, put it in '
+          ~ 'inventory/host_vars/' ~ inventory_hostname ~ '/vault.yml as nmc_superuser_password '
+          ~ '(see README, "Accounts and passwords").')
+         if user_list.stdout is search('(?i)permission denied')
+         else 'Listing accounts failed, see session output above' }}
+
+- name: Create missing accounts
+  ansible.builtin.expect:
+    command: "{{ nmc_ssh_base }} {{ nmc_superuser }}@{{ ansible_host }}"
+    responses:
+      "(?i)password:": "{{ nmc_superuser_password }}"
+      "apc>":
+        - >-
+          user -n {{ item.name }}
+          -pw {{ item.password }}
+          -pe Administrator
+          -d "{{ item.description }}"
+          -e enable
+          -st {{ admin_session_timeout }}
+          -sr enable
+        - bye
+    timeout: 30
+  delegate_to: localhost
+  loop: "{{ nmc_accounts }}"
+  loop_control:
+    label: "{{ item.name }}"   # print only the name, never the password
+  # \b = word boundary, so "itadmin" does not match "itadmin2".
+  # Written \\b because Jinja turns a single \b into a backspace character.
+  when: user_list.stdout is not search('\\b' ~ item.name ~ '\\b')
+  register: create_result
+  no_log: true                 # the CLI echoes the password back
+  failed_when: create_result.stdout is not search(nmc_closed_regex) or create_result.stdout is search(nmc_error_regex)

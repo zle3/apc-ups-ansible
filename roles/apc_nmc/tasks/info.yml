@@ -1,0 +1,24 @@
+# Read card and UPS info. READ-ONLY, changes nothing.
+
+- name: Run about / upsabout / alarmcount over SSH
+  ansible.builtin.expect:
+    command: "{{ nmc_ssh }}"
+    responses:
+      "(?i)password:": "{{ nmc_password }}"
+      # Each time the prompt appears, send the next command in the list.
+      "apc>":
+        - about
+        - upsabout
+        - alarmcount
+        - bye
+    timeout: 30
+  delegate_to: localhost
+  register: nmc_cli          # save the result in a variable
+  no_log: true               # task args contain the password; hide them
+  changed_when: false        # reading only, so never report "changed"
+  check_mode: false
+  failed_when: nmc_cli.stdout is not search(nmc_closed_regex) or nmc_cli.stdout is search(nmc_error_regex)
+
+- name: Show CLI output
+  ansible.builtin.debug:
+    var: nmc_cli.stdout_lines

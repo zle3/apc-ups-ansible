@@ -1,0 +1,12 @@
+# Create the standard accounts (automation + admin) where missing.
+# On a new device, run this first: the other playbooks log in as automation_user.
+#
+# Run:  ansible-playbook playbooks/accounts.yml --ask-vault-pass
+- name: APC NMC3 devices
+  hosts: apc_nmc3
+  gather_facts: false
+  tasks:
+    - name: Create missing accounts
+      ansible.builtin.include_role:
+        name: apc_nmc
+        tasks_from: accounts

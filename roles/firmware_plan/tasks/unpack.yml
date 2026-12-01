@@ -1,0 +1,21 @@
+# Take firmware files from the download folder (zips from se.com as-is, or
+# loose files) and unpack them into the working firmware folder.
+#
+# Input:  fw_unpack_source  download folder (only read)
+#         fw_unpack_dest    working folder the firmware tasks look in
+#         fw_unpack_exts    firmware file extensions to take, e.g. [".nmc3", ".enc"]
+# Runs once per play, on this machine. See files/extract_firmware.py.
+
+- name: Unpack firmware from downloaded zip files
+  ansible.builtin.command:
+    argv: "{{ [ansible_playbook_python, '-I', role_path ~ '/files/extract_firmware.py', fw_unpack_source, fw_unpack_dest] + fw_unpack_exts }}"
+  delegate_to: localhost
+  run_once: true
+  check_mode: false          # only writes local files, never touches a device
+  register: fw_unpack
+  changed_when: (fw_unpack.stdout | from_json).extracted | length > 0
+
+- name: Show what was unpacked
+  ansible.builtin.debug:
+    msg: "{{ fw_unpack.stdout | from_json }}"
+  run_once: true

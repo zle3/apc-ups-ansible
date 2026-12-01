@@ -1,0 +1,25 @@
+# Bring new devices fully into service with one command:
+#   trust SSH keys (asks once) -> accounts -> settings -> firmware -> backup -> report
+#
+# Run for the new ones only:
+#   ansible-playbook playbooks/onboard.yml --ask-vault-pass --limit ups-02,ups-03
+# Safe on devices that are already set up: every step skips what is done.
+# A device that fails a step drops out; the others carry on (firmware stops
+# at the first failure, one device at a time).
+- name: Trust SSH host keys
+  ansible.builtin.import_playbook: trust_host_keys.yml
+
+- name: Accounts
+  ansible.builtin.import_playbook: accounts.yml
+
+- name: Settings
+  ansible.builtin.import_playbook: configure.yml
+
+- name: Firmware
+  ansible.builtin.import_playbook: firmware.yml
+
+- name: Backup
+  ansible.builtin.import_playbook: backup.yml
+
+- name: Report
+  ansible.builtin.import_playbook: report.yml

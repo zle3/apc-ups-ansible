@@ -1,0 +1,17 @@
+# Check every device answers on its management port (mgmt_port).
+#
+# Network cards usually have no Python, so ansible.builtin.ping cannot run
+# ON them. The probe runs on this machine and connects over the network.
+#
+# Run:  ansible-playbook playbooks/ping.yml --ask-vault-pass
+- name: Check reachability
+  hosts: all
+  gather_facts: false
+
+  tasks:
+    - name: Wait for management port to answer
+      ansible.builtin.wait_for:
+        host: "{{ ansible_host }}"
+        port: "{{ mgmt_port }}"
+        timeout: 5
+      delegate_to: localhost

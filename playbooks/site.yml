@@ -1,0 +1,12 @@
+# Bring every device to the standard: accounts, then settings, then a backup.
+# Firmware is separate (playbooks/firmware.yml): it reboots cards.
+#
+# Run:  ansible-playbook playbooks/site.yml --ask-vault-pass
+- name: Accounts
+  ansible.builtin.import_playbook: accounts.yml
+
+- name: Settings
+  ansible.builtin.import_playbook: configure.yml
+
+- name: Backup
+  ansible.builtin.import_playbook: backup.yml

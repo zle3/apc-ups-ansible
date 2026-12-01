@@ -1,0 +1,136 @@
+# Push settings that have no CLI command, through config.ini (nmc_ini_settings).
+#
+# The NMC accepts an uploaded config.ini that holds only SOME settings and
+# leaves everything else as it is. So:
+#   1. download the card's current config.ini
+#   2. compare nmc_ini_settings with it
+#   3. if any differ: upload a small config.ini with just those settings
+#   4. download again and check the card really took them
+
+- name: Check this UPS has a name in the inventory
+  ansible.builtin.assert:
+    that: ups_name is defined and ups_name | length > 0
+    fail_msg: Set ups_name for {{ inventory_hostname }} in inventory/hosts.yml
+
+- name: Work in a private temp folder (config files can hold secrets)
+  ansible.builtin.tempfile:
+    state: directory
+    suffix: "_{{ inventory_hostname }}"
+  delegate_to: localhost
+  check_mode: false
+  changed_when: false        # housekeeping, not a change to the device
+  register: workdir
+
+- name: Download, compare, upload, verify
+  block:
+    - name: Download current config.ini
+      ansible.builtin.expect:
+        command: >-
+          {{ nmc_scp_base }}
+          {{ nmc_user }}@{{ ansible_host }}:config.ini
+          {{ workdir.path }}/before.ini
+        responses:
+          "(?i)password:": "{{ nmc_password }}"
+        timeout: 60
+      delegate_to: localhost
+      check_mode: false      # only reads, so also run in --check
+      register: download
+      no_log: true
+      changed_when: false
+      failed_when: download.stdout is not search('100%')
+
+    # Facts persist for the whole play, so start from an empty list.
+    - name: Start with no differences
+      ansible.builtin.set_fact:
+        ini_changes: []
+
+    # ini lookup reads one key from one section of a local INI file.
+    - name: Work out which settings differ
+      ansible.builtin.set_fact:
+        ini_changes: >-
+          {{ ini_changes + [item | combine({'current':
+               lookup('ansible.builtin.ini', item.key, section=item.section,
+                      file=workdir.path ~ '/before.ini', default='')})] }}
+      loop: "{{ nmc_ini_settings }}"
+      loop_control:
+        label: "{{ item.section }}/{{ item.key }}"
+      when: >-
+        lookup('ansible.builtin.ini', item.key, section=item.section,
+               file=workdir.path ~ '/before.ini', default='') != item.value | string
+
+    - name: Show differences (current vs wanted)
+      ansible.builtin.debug:
+        msg: "{{ ini_changes or 'none, card already matches' }}"
+
+    # --check stops after showing the differences: nothing is uploaded,
+    # so there is nothing to wait for or verify.
+    - name: Upload and verify
+      when: ini_changes | length > 0 and not ansible_check_mode
+      block:
+        - name: Write a config.ini with only the differing settings
+          ansible.builtin.copy:
+            dest: "{{ workdir.path }}/upload.ini"
+            mode: "0600"
+            content: |
+              {% for section, items in ini_changes | groupby('section') %}
+              [{{ section }}]
+              {% for s in items %}
+              {{ s.key }}={{ s.value }}
+              {% endfor %}
+
+              {% endfor %}
+          delegate_to: localhost
+
+        - name: Upload it to the card
+          ansible.builtin.expect:
+            command: >-
+              {{ nmc_scp_base }}
+              {{ workdir.path }}/upload.ini
+              {{ nmc_user }}@{{ ansible_host }}:config.ini
+            responses:
+              "(?i)password:": "{{ nmc_password }}"
+            timeout: 60
+          delegate_to: localhost
+          register: upload
+          no_log: true
+          failed_when: upload.stdout is not search('100%')
+
+        - name: Give the card time to apply the file
+          ansible.builtin.pause:
+            seconds: 15
+
+        - name: Download config.ini again
+          ansible.builtin.expect:
+            command: >-
+              {{ nmc_scp_base }}
+              {{ nmc_user }}@{{ ansible_host }}:config.ini
+              {{ workdir.path }}/after.ini
+            responses:
+              "(?i)password:": "{{ nmc_password }}"
+            timeout: 60
+          delegate_to: localhost
+          register: redownload
+          no_log: true
+          changed_when: false
+          failed_when: redownload.stdout is not search('100%')
+
+        - name: Check the card took every setting
+          ansible.builtin.assert:
+            that: >-
+              lookup('ansible.builtin.ini', item.key, section=item.section,
+                     file=workdir.path ~ '/after.ini', default='') == item.value | string
+            fail_msg: >-
+              {{ item.section }}/{{ item.key }} is not {{ item.value }} after upload.
+              Check the card's event log for config.ini errors.
+          loop: "{{ nmc_ini_settings }}"
+          loop_control:
+            label: "{{ item.section }}/{{ item.key }}"
+
+  always:
+    - name: Remove temp folder
+      ansible.builtin.file:
+        path: "{{ workdir.path }}"
+        state: absent
+      delegate_to: localhost
+      check_mode: false
+      changed_when: false
