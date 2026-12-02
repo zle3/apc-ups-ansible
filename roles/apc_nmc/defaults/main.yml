@@ -73,5 +73,42 @@ nmc_ini_settings:
       {{ 'Reboot On Line Return' if ups_restart_on_power_return
          else undef(hint='ups_restart_on_power_return=false is not mapped for APC yet') }}
   - {section: SystemDate/Time, key: DSTConfiguration, value: "{{ nmc_dst_names[site_dst] }}"}
+  # Self-test: at start-up and every 14 days since the last test.
+  - {section: SmartUPS, key: SelfTestSchedule, value: OnStartUp14Since}
+  # Identity: host name and system name = inventory name (e.g. ups-01).
+  - {section: NetworkTCP/IP, key: HostName, value: "{{ inventory_hostname }}"}
+  - {section: SystemID, key: Name, value: "{{ inventory_hostname }}"}
+  - {section: SystemID, key: Location, value: "{{ device_location }}"}
+  # Lockout after failed logins (the card's default for user accounts).
+  - {section: SystemUserManager, key: DefaultUserBadLoginAttempts, value: "{{ site_bad_login_attempts | string }}"}
+  # optional: true = skipped while the value is empty.
+  - {section: SystemID, key: Contact, value: "{{ site_contact }}", optional: true}
+  # Network services: only HTTPS (TLS 1.2+) and SSH/SCP stay on. Everything
+  # else is forced off, so a setting changed by hand is put back on the next run.
+  - {section: NetworkWeb, key: HTTP, value: disabled}
+  - {section: NetworkWeb, key: HTTPS, value: enabled}
+  - {section: NetworkWeb, key: MinimumProtocol, value: TLS1.2}
+  - {section: NetworkFTPServer, key: Access, value: disabled}
+  - {section: NetworkTelnet, key: Telnet, value: disabled}
+  - {section: NetworkTelnet, key: SSH, value: enabled}
+  - {section: NetworkSNMP, key: Access, value: disabled}          # SNMPv1 queries
+  - {section: NetworkSNMP, key: AccessSnmpIII, value: disabled}   # SNMPv3 queries
+  - {section: Modbus, key: ModbusTCPEnable, value: disabled}
+  - {section: NetworkBACnet, key: Access, value: disabled}
+  - {section: EtherNet/IP, key: Access, value: disabled}
   # CEIP sends usage data to Schneider Electric. Must stay off.
   - {section: CEIP, key: Tracking, value: disabled}
+  # Trap receiver 1 = the site monitoring server. The card offers only
+  # SNMPv1 or SNMPv3 traps (no v2c); v1 uses the same community string.
+  # Inbound SNMP (Access=) stays disabled: sending traps does not need it.
+  # secret: true = value is masked in the output.
+  - {section: NetworkSNMP, key: TrapReceiver1NMS, value: "{{ site_snmp_trap_receiver }}"}
+  - {section: NetworkSNMP, key: TrapReceiver1Community, value: "{{ site_snmp_trap_community }}", secret: true}
+  - {section: NetworkSNMP, key: TrapReceiver1TrapType, value: SNMPv1}
+  - {section: NetworkSNMP, key: TrapReceiver1Enabled, value: enabled}
+
+# The settings actually pushed: optional ones with an empty value left out.
+nmc_ini_wanted: >-
+  {{ nmc_ini_settings | rejectattr('optional', 'defined') | list
+     + nmc_ini_settings | selectattr('optional', 'defined')
+       | rejectattr('value', 'equalto', '') | list }}

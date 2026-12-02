@@ -48,10 +48,10 @@ one device only.
 | `playbooks/info.yml` | Model, serials, MAC, firmware, alarms | no |
 | `playbooks/backup.yml` | Copies each card's `config.ini` to `backups/` | no |
 | `playbooks/accounts.yml` | Creates the `ansible` and `itadmin` accounts if missing | yes |
-| `playbooks/configure.yml` | DNS, NTP, time zone, DST, UPS name, low battery, shutdown behaviour, CEIP off | yes, only what differs |
+| `playbooks/configure.yml` | DNS, NTP, time zone, DST, UPS name, host name, location, contact, system message, low battery, shutdown behaviour, self-test schedule, login lockout, network services, SNMP traps, CEIP off | yes, only what differs |
 | `playbooks/site.yml` | accounts + configure + backup in one go | yes |
 | `playbooks/firmware.yml` | Card firmware then UPS firmware, to the newest version available | yes, reboots the card |
-| `playbooks/report.yml` | CSV of all devices: models, serials, MAC, firmware (`reports/`, for an asset inventory) | no |
+| `playbooks/report.yml` | CSV of all devices: models, serials, MAC, firmware, battery health (`reports/`, for an asset inventory) | no |
 
 Example: `ansible-playbook playbooks/configure.yml --ask-vault-pass --check`
 
@@ -85,6 +85,7 @@ ansible-vault create inventory/group_vars/all/vault.yml
 # vault_apc_password: '...'        # Super User "apc" on every card
 # vault_ansible_password: '...'    # "ansible" account used by the playbooks
 # vault_itadmin_password: '...'   # "itadmin" account people sign in with
+# vault_snmp_trap_community: '...' # SNMP trap community string
 ```
 
 `ansible-vault edit inventory/group_vars/all/vault.yml` changes it later.
@@ -105,14 +106,26 @@ Order matters: each step needs the one before.
    ssh key -f      (copy the fingerprint it prints)
    reboot          (answer YES)
    ```
-4. **Web UI, first login** (`https://<ip>`, as `apc`): it asks whether to join
-   CEIP. Answer no. (`configure.yml` also forces it off.)
-5. **Inventory:** add the UPS to `inventory/hosts.yml` under `apc_nmc3`, with
+   No web login is needed: `onboard.yml` turns CEIP (Schneider usage
+   reporting) off. If you do open the web page before running it, answer
+   **No** to the CEIP question on first login.
+4. **Inventory:** add the UPS to `inventory/hosts.yml` under `apc_nmc3`, with
    `ansible_host` (its IP), `ups_name` (name shown on the card, e.g.
-   `APC UPS Rack A Top`) and `ssh_fingerprint` (from step 3, pasted as printed;
-   MD5 or SHA256, colons/spaces/case don't matter).
-6. **Everything else, one command** (several new units at once: list them all):
+   `APC UPS Rack A Top`), `device_location` (room and position, e.g.
+   `Rack A, 1st UPS from top`) and `ssh_fingerprint` (from step 3, pasted as
+   printed; MD5 or SHA256, colons/spaces/case don't matter). Example:
+   ```yaml
+   ups-05:
+     ansible_host: 192.0.2.14
+     ups_name: APC UPS Rack D
+     device_location: Rack D
+     ssh_fingerprint: "aa:bb:cc:..."
+   ```
+5. **Everything else, one command** (several new units at once: list them all).
+   Open Ubuntu (WSL) and run:
    ```bash
+   cd ~/tools/ansible
+   source .venv/bin/activate          # prompt now starts with (.venv)
    ansible-playbook playbooks/onboard.yml --ask-vault-pass --limit <name>[,<name>...]
    ```
    It checks each card's SSH key against `ssh_fingerprint` (no question when
@@ -126,12 +139,20 @@ What the setup checklist sets, and where:
 | Checklist item | Value | Set in |
 |---|---|---|
 | Accounts | `apc` Super User, `itadmin` Administrator ("Admin Account Backup", 15 min timeout, serial remote auth override on) | `accounts.yml`, `group_vars/all/site.yml` |
-| DNS | 192.0.2.53 (DC1), 192.0.2.54 (DC2), domain example.com | `group_vars/all/site.yml` |
+| DNS | 192.0.2.53 (DC1), 192.0.2.54 (DC2), domain example.com (also used as the IPv6 domain: the card cannot leave it empty), host name / system name sync on | `group_vars/all/site.yml` |
 | NTP | 0.pool.ntp.org, 1.pool.ntp.org | `group_vars/all/site.yml` |
 | Time zone | -08:00, US daylight saving | `group_vars/all/site.yml` |
 | Low battery duration | 7 minutes | `group_vars/ups/vars.yml` |
 | On-battery shutdown | restart when power returns | `group_vars/ups/vars.yml` |
 | UPS name | per unit | `inventory/hosts.yml` |
+| Host name / system name | inventory name, e.g. `ups-01` | `inventory/hosts.yml` |
+| Location | room and position, per unit | `inventory/hosts.yml` (`device_location`) |
+| Contact | IT team (not set while empty) | `group_vars/all/site.yml` (`site_contact`) |
+| System message | legal banner (`site_system_message`), then `Battery installed <date>. Config updated <date>`: battery date read from the UPS; the second date moves only when a run changes a setting | `roles/apc_nmc/tasks/ini_settings.yml` |
+| Self-test | at start-up and every 14 days | `roles/apc_nmc/defaults/main.yml` |
+| Login lockout | 10 failed attempts | `group_vars/all/site.yml` |
+| Network services | only HTTPS (TLS 1.2+) and SSH/SCP on; HTTP, FTP, Telnet, SNMPv1/v3 queries, Modbus TCP, BACnet, EtherNet/IP off. Re-applied every run | `roles/apc_nmc/defaults/main.yml` |
+| SNMP traps | receiver 1 = 192.0.2.162, SNMPv1, community in the vault (the card has no v2c traps; v1 uses the same community) | `group_vars/all/site.yml`, `vault.yml` |
 | CEIP | off | `roles/apc_nmc/defaults/main.yml` |
 
 ## SSH host keys
@@ -339,7 +360,3 @@ Adding devices:
 - Schneider references: AP9641 CLI User Guide (commands), FA156047 (card
   firmware), FAQ000242942 (UPS firmware via CLI), release notes 990-6322X
   (3.6.1.2, inside the firmware zip).
-
-## TODO
-
-- SNMP traps (trap receivers on each card)

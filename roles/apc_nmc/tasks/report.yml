@@ -1,7 +1,7 @@
 # Read the identifying details of card and UPS into the fact device_report,
 # for the CSV made by playbooks/report.yml (e.g. for an asset inventory). READ-ONLY.
 
-- name: Read about / upsabout
+- name: Read about / upsabout / detstatus
   ansible.builtin.expect:
     command: "{{ nmc_ssh }}"
     responses:
@@ -9,6 +9,7 @@
       "apc>":
         - about
         - upsabout
+        - detstatus -all
         - bye
     timeout: 30
   delegate_to: localhost
@@ -18,10 +19,53 @@
   check_mode: false
   failed_when: report_cli.stdout is not search(nmc_closed_regex) or report_cli.stdout is search(nmc_error_regex)
 
+# Battery install date (set on the UPS when the battery is replaced) is only
+# in config.ini, as SmartUPS/BatteryDate. Download it to a private temp folder.
+- name: Read battery date from config.ini
+  block:
+    - name: Make a private temp folder
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: "_{{ inventory_hostname }}"
+      delegate_to: localhost
+      check_mode: false
+      changed_when: false
+      register: report_dir
+
+    - name: Download config.ini
+      ansible.builtin.expect:
+        command: >-
+          {{ nmc_scp_base }}
+          {{ nmc_user }}@{{ ansible_host }}:config.ini
+          {{ report_dir.path }}/config.ini
+        responses:
+          "(?i)password:": "{{ nmc_password }}"
+        timeout: 60
+      delegate_to: localhost
+      check_mode: false
+      register: report_ini
+      no_log: true
+      changed_when: false
+      failed_when: report_ini.stdout is not search('100%')
+
+    - name: Pick out BatteryDate
+      ansible.builtin.set_fact:
+        battery_date_ini: >-
+          {{ lookup('ansible.builtin.ini', 'BatteryDate', section='SmartUPS',
+                    file=report_dir.path ~ '/config.ini', default='') }}
+  always:
+    - name: Remove temp folder
+      ansible.builtin.file:
+        path: "{{ report_dir.path }}"
+        state: absent
+      delegate_to: localhost
+      check_mode: false
+      changed_when: false
+
 # Both outputs have a "Serial Number:" line, so split the session into the
 # replies: each command's reply starts with "E000: Success". Reply 1 = about
-# (card), reply 2 = upsabout (UPS). Works whether or not the card echoes
-# the commands back.
+# (card), reply 2 = upsabout (UPS), reply 3 = detstatus -all (live status).
+# Works whether or not the card echoes the commands back.
 - name: Pick out the details
   ansible.builtin.set_fact:
     device_report:
@@ -36,7 +80,16 @@
       nmc_serial: "{{ nmc_part | regex_findall('(?m)^Serial Number:\\s*(\\S+)') | default([''], true) | first }}"
       nmc_mac: "{{ nmc_part | regex_findall('(?m)^MAC Address:\\s*(.+?)\\s*$') | default([''], true) | first | replace(' ', ':') }}"
       nmc_firmware: "{{ nmc_part | regex_findall(nmc_app_regex) | default([['', '']], true) | first | last }}"
+      # Battery health. A field the card does not report stays empty.
+      ups_status: "{{ status_part | regex_findall('(?m)^Status of UPS:\\s*(.+?)\\s*$') | default([''], true) | first }}"
+      battery_charge: "{{ status_part | regex_findall('(?m)^Battery State Of Charge:\\s*(.+?)\\s*$') | default([''], true) | first }}"
+      runtime: "{{ status_part | regex_findall('(?m)^Runtime Remaining:\\s*(.+?)\\s*$') | default([''], true) | first }}"
+      load: "{{ status_part | regex_findall('(?m)^Output Watts Percent:\\s*(.+?)\\s*$') | default([''], true) | first }}"
+      self_test_result: "{{ status_part | regex_findall('(?m)^Self-Test Result:\\s*(.+?)\\s*$') | default([''], true) | first }}"
+      self_test_date: "{{ status_part | regex_findall('(?m)^Self-Test Date:\\s*(.+?)\\s*$') | default([''], true) | first }}"
+      battery_date: "{{ battery_date_ini | default('') }}"
   vars:
     replies: "{{ report_cli.stdout.split('E000: Success') }}"
     nmc_part: "{{ replies[1] | default('') }}"
     ups_part: "{{ replies[2] | default('') }}"
+    status_part: "{{ replies[3] | default('') }}"

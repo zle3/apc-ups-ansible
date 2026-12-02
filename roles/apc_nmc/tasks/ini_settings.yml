@@ -1,9 +1,10 @@
-# Push settings that have no CLI command, through config.ini (nmc_ini_settings).
+# Push settings that have no CLI command, through config.ini (nmc_ini_settings,
+# minus optional ones left empty = nmc_ini_wanted).
 #
 # The NMC accepts an uploaded config.ini that holds only SOME settings and
 # leaves everything else as it is. So:
 #   1. download the card's current config.ini
-#   2. compare nmc_ini_settings with it
+#   2. compare nmc_ini_wanted with it
 #   3. if any differ: upload a small config.ini with just those settings
 #   4. download again and check the card really took them
 
@@ -11,6 +12,11 @@
   ansible.builtin.assert:
     that: ups_name is defined and ups_name | length > 0
     fail_msg: Set ups_name for {{ inventory_hostname }} in inventory/hosts.yml
+
+- name: Check this device has a location in the inventory
+  ansible.builtin.assert:
+    that: device_location is defined and device_location | length > 0
+    fail_msg: Set device_location for {{ inventory_hostname }} in inventory/hosts.yml
 
 - name: Work in a private temp folder (config files can hold secrets)
   ansible.builtin.tempfile:
@@ -51,16 +57,63 @@
           {{ ini_changes + [item | combine({'current':
                lookup('ansible.builtin.ini', item.key, section=item.section,
                       file=workdir.path ~ '/before.ini', default='')})] }}
-      loop: "{{ nmc_ini_settings }}"
+      loop: "{{ nmc_ini_wanted }}"
       loop_control:
         label: "{{ item.section }}/{{ item.key }}"
+      # Some values come back in quotes (Message=""), so quotes are stripped.
       when: >-
         lookup('ansible.builtin.ini', item.key, section=item.section,
-               file=workdir.path ~ '/before.ini', default='') != item.value | string
+               file=workdir.path ~ '/before.ini', default='')
+        | regex_replace('^"|"$', '') != item.value | string
 
+    # System message (shown on the card's pages): the legal banner
+    # (site_system_message), then the battery install date the
+    # UPS has stored, and the date Ansible last changed a setting. That date
+    # only moves when this run changes something else (here or in
+    # network_time.yml), so a run with no changes stays "ok".
+    - name: Work out the system message
+      ansible.builtin.set_fact:
+        nmc_message_current: "{{ current_message }}"
+        nmc_message_item:
+          section: SystemID
+          key: Message
+          value: >-
+            {{ (site_system_message | default('') ~ ' ') if site_system_message | default('') }}Battery
+            installed {{ battery_date or 'unknown' }}. Config updated
+            {{ now().strftime('%m/%d/%Y')
+               if (ini_changes or differing_settings | default({}) or not last_updated)
+               else last_updated }}
+      vars:
+        battery_date: >-
+          {{ lookup('ansible.builtin.ini', 'BatteryDate', section='SmartUPS',
+                    file=workdir.path ~ '/before.ini', default='') | regex_replace('^"|"$', '') }}
+        current_message: >-
+          {{ lookup('ansible.builtin.ini', 'Message', section='SystemID',
+                    file=workdir.path ~ '/before.ini', default='') | regex_replace('^"|"$', '') }}
+        last_updated: >-
+          {{ current_message | regex_findall('Config updated ([0-9/]+)')
+             | default([''], true) | first }}
+
+    - name: Check the system message fits (the card allows 1024 characters)
+      ansible.builtin.assert:
+        that: nmc_message_item.value | length <= 1024
+        fail_msg: >-
+          System message is {{ nmc_message_item.value | length }} characters, the
+          card allows 1024. Shorten site_system_message in group_vars/all/site.yml.
+
+    - name: Add the system message if it differs
+      ansible.builtin.set_fact:
+        ini_changes: "{{ ini_changes + [nmc_message_item | combine({'current': nmc_message_current})] }}"
+      when: nmc_message_current != nmc_message_item.value
+
+    # Settings marked secret (e.g. SNMP community) are shown as ********.
     - name: Show differences (current vs wanted)
       ansible.builtin.debug:
-        msg: "{{ ini_changes or 'none, card already matches' }}"
+        msg: >-
+          {{ (ini_changes | rejectattr('secret', 'defined') | list)
+             + (ini_changes | selectattr('secret', 'defined')
+                | map('combine', {'value': '********', 'current': '********'}) | list)
+             or 'none, card already matches' }}
 
     # --check stops after showing the differences: nothing is uploaded,
     # so there is nothing to wait for or verify.
@@ -80,6 +133,7 @@
 
               {% endfor %}
           delegate_to: localhost
+          diff: false            # --diff would print the file, secrets included
 
         - name: Upload it to the card
           ansible.builtin.expect:
@@ -95,9 +149,13 @@
           no_log: true
           failed_when: upload.stdout is not search('100%')
 
+        # wait_for with only a timeout just sleeps. Unlike pause (which runs
+        # once for the whole play, judged by the first card only), it runs per
+        # card, and only on cards that uploaded something.
         - name: Give the card time to apply the file
-          ansible.builtin.pause:
-            seconds: 15
+          ansible.builtin.wait_for:
+            timeout: 15
+          delegate_to: localhost
 
         - name: Download config.ini again
           ansible.builtin.expect:
@@ -118,11 +176,13 @@
           ansible.builtin.assert:
             that: >-
               lookup('ansible.builtin.ini', item.key, section=item.section,
-                     file=workdir.path ~ '/after.ini', default='') == item.value | string
+                     file=workdir.path ~ '/after.ini', default='')
+              | regex_replace('^"|"$', '') == item.value | string
             fail_msg: >-
-              {{ item.section }}/{{ item.key }} is not {{ item.value }} after upload.
+              {{ item.section }}/{{ item.key }} is not
+              {{ '********' if item.secret | default(false) else item.value }} after upload.
               Check the card's event log for config.ini errors.
-          loop: "{{ nmc_ini_settings }}"
+          loop: "{{ nmc_ini_wanted + [nmc_message_item] }}"
           loop_control:
             label: "{{ item.section }}/{{ item.key }}"
 

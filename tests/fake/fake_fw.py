@@ -3,9 +3,10 @@ import sys, getpass, json, os
 ST = os.path.join(os.path.dirname(__file__), "fw_state.json")
 s = json.load(open(ST))
 EXTRA = {
- "dns": "E000: Success\r\nPrimary DNS Server:\t\t192.0.2.53\r\nSecondary DNS Server:\t\t192.0.2.54\r\nDomain Name:\t\t\texample.com\r\n",
+ "dns": "E000: Success\r\nPrimary DNS Server:\t\t192.0.2.53\r\nSecondary DNS Server:\t\t192.0.2.54\r\nDomain Name:\t\t\texample.com\r\nDomain Name IPv6:\t\texample.com\r\nSystem Name Sync: \t\tEnabled\r\n",
  "ntp": "E000: Success\r\nNTP status: Enabled\r\nPrimary NTP Server:\t\t0.pool.ntp.org\r\nSecondary NTP Server:\t\t1.pool.ntp.org\r\n",
  "date": "E000: Success\r\nTime Zone: -08:00\r\n",
+ "detstatus -all": "E000: Success\r\nStatus of UPS: On Line, No Alarms Present\r\nRuntime Remaining: 1 hr 2 min 0 sec\r\nBattery State Of Charge: 100.0 %\r\nOutput Watts Percent: 10.4 %\r\nSelf-Test Result: Passed\r\nSelf-Test Date: 01/15/2026\r\n",
  "user -l": "E000: Success\r\napc  Super User\r\nansible  Administrator\r\n",
 }
 getpass.getpass("ansible@192.0.2.10's password: ")

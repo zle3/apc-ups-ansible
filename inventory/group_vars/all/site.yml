@@ -14,6 +14,22 @@ site_ntp_secondary: 1.pool.ntp.org
 site_timezone: "-08:00"
 site_dst: us                        # us = follow US DST rules
 
+# SNMP trap receiver (monitoring server) every device sends alerts to.
+# The community string works like a password, so it is in vault.yml.
+site_snmp_trap_receiver: 192.0.2.162
+site_snmp_trap_community: "{{ vault_snmp_trap_community }}"
+
+# Contact shown on every device (web page, SNMP sysContact): who owns it.
+# Team name only: no person, email or phone, since anyone who can read the
+# device can see it. Real contact details stay in internal docs. Left empty = not
+# set.  e.g. "IT Department"
+site_contact: "IT Department"
+
+# Legal banner at the start of every device's system message (shown on its
+# pages). Ansible adds the battery install date and the date it last changed
+# a setting after it. No names, contacts or device details. Empty = no banner.
+site_system_message: "Authorized use only. Activity is monitored and logged. Unauthorized access is prohibited."
+
 # --- Standard accounts on every device ---
 # Passwords are NOT here: they live in vault.yml (ansible-vault encrypted);
 # these lines only point to them.
@@ -27,6 +43,8 @@ admin_user: itadmin
 admin_password: "{{ vault_itadmin_password }}"
 admin_description: Admin Account Backup
 admin_session_timeout: 15           # minutes
+# Failed logins before an account is locked out.
+site_bad_login_attempts: 10
 
 # --- Paths on this machine ---
 # Management port probed by playbooks/ping.yml. Override per group or host.

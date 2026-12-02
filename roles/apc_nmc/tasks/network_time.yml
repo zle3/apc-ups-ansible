@@ -17,6 +17,10 @@
       Primary DNS Server: "{{ site_dns_primary }}"
       Secondary DNS Server: "{{ site_dns_secondary }}"
       Domain Name: "{{ site_domain }}"
+      # The card cannot clear this field (dns -n "" is ignored), so it gets
+      # the same domain instead of the factory placeholder example.com.
+      Domain Name IPv6: "{{ site_domain }}"
+      System Name Sync: Enabled       # host name follows the system name
       NTP status: Enabled
       Primary NTP Server: "{{ site_ntp_primary }}"
       Secondary NTP Server: "{{ site_ntp_secondary }}"
@@ -38,23 +42,36 @@
   no_log: true
   changed_when: false
   check_mode: false          # safe to run even in --check: it only reads
-  failed_when: current.stdout is not search(nmc_closed_regex) or current.stdout is search(nmc_error_regex)
+  failed_when: false         # judged below, after the output is shown
 
+# Safe to print: the ssh password prompt does not echo what is typed.
 - name: Show current settings
   ansible.builtin.debug:
-    var: current.stdout_lines
+    msg:
+      rc: "{{ current.rc }}"
+      msg: "{{ current.msg | default('') }}"
+      stdout: "{{ current.stdout_lines | default([]) }}"
+
+- name: Stop if the session failed
+  ansible.builtin.assert:
+    that:
+      - current.stdout is search(nmc_closed_regex)
+      - current.stdout is not search(nmc_error_regex)
+    fail_msg: Reading DNS / NTP / date failed, see session output above
 
 # The card prints lines like "Primary DNS Server:<tabs>192.0.2.53".
 # For each label, take the value after it (regex_findall returns [] when
 # a label is missing, which default() turns into ''). (?m)^ anchors to the start of
 # a line, so "Active Primary DNS Server:" does not match "Primary DNS Server:".
+# [ \t]* (not \s*) stays on the same line, so an empty value reads as ''
+# instead of the first word of the next line.
 # Single backslashes here: inside a >- block YAML does not process escapes.
 - name: Read each current value
   ansible.builtin.set_fact:
     current_settings: >-
       {{ current_settings | combine({
            item: current.stdout
-                 | regex_findall('(?m)^' ~ item ~ ':\s*(\S+)')
+                 | regex_findall('(?m)^' ~ item ~ ':[ \t]*(\S*)')
                  | default([''], true) | first
          }) }}
   loop: "{{ desired_settings.keys() | list }}"
@@ -79,7 +96,7 @@
       "apc>":
         # -OM (manual override) is left untouched: the configured card
         # has it enabled, and it is not part of the setup checklist.
-        - dns -p {{ site_dns_primary }} -s {{ site_dns_secondary }} -d {{ site_domain }}
+        - dns -p {{ site_dns_primary }} -s {{ site_dns_secondary }} -d {{ site_domain }} -n {{ site_domain }} -y enable
         - ntp -p {{ site_ntp_primary }} -s {{ site_ntp_secondary }} -e enable
         - date -z {{ site_timezone }}
         - bye

@@ -1,5 +1,6 @@
 # Write a CSV of every device: names, IP, models, serial numbers, MAC address,
-# firmware versions. For an asset inventory and for checking firmware across the fleet.
+# firmware versions, battery health (status, charge, runtime, load, last
+# self-test, battery install date). For an asset inventory and for checking firmware across the fleet.
 # READ-ONLY on the devices. Output: reports/devices_<date>.csv (git-ignored).
 #
 # Run:  ansible-playbook playbooks/report.yml --ask-vault-pass
@@ -32,7 +33,7 @@
         dest: "{{ reports_dir }}/devices_{{ lookup('ansible.builtin.pipe', 'date +%Y%m%d') }}.csv"
         mode: "0600"
         content: |
-          {% set cols = ['name', 'ups_name', 'ip', 'ups_model', 'ups_sku', 'ups_serial', 'ups_firmware', 'nmc_model', 'nmc_serial', 'nmc_mac', 'nmc_firmware'] %}
+          {% set cols = ['name', 'ups_name', 'ip', 'ups_model', 'ups_sku', 'ups_serial', 'ups_firmware', 'nmc_model', 'nmc_serial', 'nmc_mac', 'nmc_firmware', 'ups_status', 'battery_charge', 'runtime', 'load', 'self_test_result', 'self_test_date', 'battery_date'] %}
           {{ cols | join(',') }}
           {% for h in groups['all'] if hostvars[h].device_report is defined %}
           {% set r = hostvars[h].device_report %}
